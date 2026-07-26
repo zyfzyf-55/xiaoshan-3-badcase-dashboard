@@ -12,8 +12,7 @@ node: 22
 # 构建命令：安装依赖 + 构建
 cmd:
   - npm install
-  - rm -rf .next .turbo tsconfig.tsbuildinfo
-  - npm run build
+  - rm -rf .next && npm run build
 
 # 构建产物：打包整个项目目录（Next.js + vinext 需要保留 package.json 和 node_modules）
 target:
