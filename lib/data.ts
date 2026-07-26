@@ -1,12 +1,53 @@
-import { env } from "cloudflare:workers";
+import { nodeDb, type BoundStatement } from "./db";
+import { mkdirSync, existsSync, writeFileSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
-type Bindings = {
-  DB: D1Database;
-  ATTACHMENTS: R2Bucket;
-};
+/* ── Singleton DB + attachments ── */
+
+let _db: ReturnType<typeof nodeDb> | null = null;
 
 export function bindings() {
-  return env as unknown as Bindings;
+  if (!_db) _db = nodeDb();
+  return { DB: _db, ATTACHMENTS: createAttachments() };
+}
+
+function attachmentsDir() {
+  const dir = resolve(process.cwd(), ".data", "attachments");
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function createAttachments() {
+  return {
+    async put(key: string, data: ArrayBuffer | Buffer, opts?: { httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string> }) {
+      const dir = attachmentsDir();
+      const safe = key.replace(/[^\w.\-]/g, "_");
+      const buf = data instanceof ArrayBuffer ? Buffer.from(new Uint8Array(data)) : Buffer.from(data as Buffer);
+      writeFileSync(resolve(dir, safe), buf);
+      const meta = {
+        contentType: opts?.httpMetadata?.contentType || "application/octet-stream",
+        originalName: opts?.customMetadata?.originalName || key,
+      };
+      writeFileSync(resolve(dir, safe + ".meta.json"), JSON.stringify(meta));
+    },
+    async get(key: string) {
+      const dir = attachmentsDir();
+      const safe = key.replace(/[^\w.\-]/g, "_");
+      const filePath = resolve(dir, safe);
+      if (!existsSync(filePath)) return null;
+      const body = readFileSync(filePath);
+      const metaPath = filePath + ".meta.json";
+      const meta = existsSync(metaPath) ? JSON.parse(readFileSync(metaPath, "utf-8")) : {};
+      return {
+        body,
+        httpEtag: "",
+        customMetadata: meta,
+        writeHttpMetadata(headers: Headers) {
+          if (meta.contentType) headers.set("content-type", meta.contentType);
+        },
+      };
+    },
+  };
 }
 
 export function parseJsonList(value: unknown) {
@@ -19,9 +60,14 @@ export function parseJsonList(value: unknown) {
 
 /* ── ensureDatabase: idempotent table creation + seed ── */
 
+let dbInitialized = false;
+
 export async function ensureDatabase() {
+  if (dbInitialized) return;
+  dbInitialized = true;
   const db = bindings().DB;
-  await db.batch([
+
+  const createStmts: BoundStatement[] = [
     db.prepare(`CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       account_id TEXT NOT NULL UNIQUE,
@@ -31,7 +77,7 @@ export async function ensureDatabase() {
       last_login_at TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
-    )`),
+    )`).bind(),
     db.prepare(`CREATE TABLE IF NOT EXISTS projects (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -40,7 +86,7 @@ export async function ensureDatabase() {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       deleted_at TEXT
-    )`),
+    )`).bind(),
     db.prepare(`CREATE TABLE IF NOT EXISTS issues (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       type TEXT NOT NULL,
@@ -56,14 +102,14 @@ export async function ensureDatabase() {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       deleted_at TEXT
-    )`),
+    )`).bind(),
     db.prepare(`CREATE TABLE IF NOT EXISTS issue_assignees (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       issue_id INTEGER NOT NULL,
       user_id INTEGER NOT NULL,
       assigned_by INTEGER,
       assigned_at TEXT NOT NULL
-    )`),
+    )`).bind(),
     db.prepare(`CREATE TABLE IF NOT EXISTS attachments (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       issue_id INTEGER NOT NULL,
@@ -74,14 +120,14 @@ export async function ensureDatabase() {
       size INTEGER,
       uploaded_by INTEGER,
       created_at TEXT NOT NULL
-    )`),
+    )`).bind(),
     db.prepare(`CREATE TABLE IF NOT EXISTS comments (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       issue_id INTEGER NOT NULL,
       author_id INTEGER NOT NULL,
       content TEXT NOT NULL,
       created_at TEXT NOT NULL
-    )`),
+    )`).bind(),
     db.prepare(`CREATE TABLE IF NOT EXISTS activities (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       issue_id INTEGER NOT NULL,
@@ -90,23 +136,25 @@ export async function ensureDatabase() {
       action_text TEXT NOT NULL,
       metadata TEXT,
       created_at TEXT NOT NULL
-    )`),
+    )`).bind(),
     // indexes
-    db.prepare("CREATE INDEX IF NOT EXISTS issues_project_id_idx ON issues (project_id)"),
-    db.prepare("CREATE INDEX IF NOT EXISTS issues_submitter_id_idx ON issues (submitter_id)"),
-    db.prepare("CREATE INDEX IF NOT EXISTS issues_ddl_idx ON issues (ddl)"),
-    db.prepare("CREATE INDEX IF NOT EXISTS issues_priority_idx ON issues (priority)"),
-    db.prepare("CREATE INDEX IF NOT EXISTS issues_status_idx ON issues (status)"),
-    db.prepare("CREATE INDEX IF NOT EXISTS issues_created_at_idx ON issues (created_at)"),
-    db.prepare("CREATE INDEX IF NOT EXISTS issue_assignees_user_id_idx ON issue_assignees (user_id)"),
-    db.prepare("CREATE INDEX IF NOT EXISTS activities_created_at_idx ON activities (created_at)"),
-    // fix up any legacy data
-    db.prepare("UPDATE issues SET priority = 'P2' WHERE priority NOT IN ('P0', 'P1', 'P2')"),
-    db.prepare("UPDATE issues SET status = CASE WHEN progress <= 0 THEN '待分配' WHEN progress >= 100 THEN '已完成' ELSE '开发中' END"),
-  ]);
+    db.prepare("CREATE INDEX IF NOT EXISTS issues_project_id_idx ON issues (project_id)").bind(),
+    db.prepare("CREATE INDEX IF NOT EXISTS issues_submitter_id_idx ON issues (submitter_id)").bind(),
+    db.prepare("CREATE INDEX IF NOT EXISTS issues_ddl_idx ON issues (ddl)").bind(),
+    db.prepare("CREATE INDEX IF NOT EXISTS issues_priority_idx ON issues (priority)").bind(),
+    db.prepare("CREATE INDEX IF NOT EXISTS issues_status_idx ON issues (status)").bind(),
+    db.prepare("CREATE INDEX IF NOT EXISTS issues_created_at_idx ON issues (created_at)").bind(),
+    db.prepare("CREATE INDEX IF NOT EXISTS issue_assignees_user_id_idx ON issue_assignees (user_id)").bind(),
+    db.prepare("CREATE INDEX IF NOT EXISTS activities_created_at_idx ON activities (created_at)").bind(),
+    // fix up legacy data
+    db.prepare("UPDATE issues SET priority = 'P2' WHERE priority NOT IN ('P0', 'P1', 'P2')").bind(),
+    db.prepare("UPDATE issues SET status = CASE WHEN progress <= 0 THEN '待分配' WHEN progress >= 100 THEN '已完成' ELSE '开发中' END").bind(),
+  ];
+
+  await db.batch(createStmts);
 
   // Seed projects if empty
-  const projectCount = await db.prepare("SELECT COUNT(*) AS total FROM projects").first<{ total: number }>();
+  const projectCount = await db.prepare("SELECT COUNT(*) AS total FROM projects").bind().first<{ total: number }>();
   if (!projectCount?.total) {
     const now = new Date().toISOString();
     const defaultProjects = [
@@ -122,7 +170,7 @@ export async function ensureDatabase() {
   }
 }
 
-/* ── User upsert: called on every authenticated request ── */
+/* ── User upsert ── */
 
 export async function upsertUser(accountId: string, displayName: string) {
   const db = bindings().DB;
@@ -135,7 +183,7 @@ export async function upsertUser(accountId: string, displayName: string) {
   }
   const result = await db.prepare("INSERT INTO users (account_id, display_name, is_active, first_seen_at, last_login_at, created_at, updated_at) VALUES (?, ?, 1, ?, ?, ?, ?)")
     .bind(accountId, displayName, now, now, now, now).run();
-  return result.meta.last_row_id;
+  return result.meta.last_row_id!;
 }
 
 export async function getUserIdByAccountId(accountId: string): Promise<number | null> {
@@ -144,7 +192,7 @@ export async function getUserIdByAccountId(accountId: string): Promise<number | 
   return row?.id ?? null;
 }
 
-/* ── Helper to build full issue view with joins ── */
+/* ── Issue view helpers ── */
 
 export interface IssueRow {
   id: number;
@@ -161,7 +209,6 @@ export interface IssueRow {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
-  // joined fields
   project_name: string;
   submitter_name: string;
 }
@@ -204,12 +251,11 @@ export async function getFullIssues(): Promise<FrontendIssue[]> {
     LEFT JOIN users u ON i.submitter_id = u.id
     WHERE i.deleted_at IS NULL
     ORDER BY CASE i.priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, i.created_at DESC
-  `).all();
+  `).bind().all();
 
   const issueIds = issuesResult.results.map((r: Record<string, unknown>) => r.id as number);
   if (!issueIds.length) return [];
 
-  // Batch fetch assignees for all issues
   const placeholders = issueIds.map(() => "?").join(",");
   const assigneesResult = await db.prepare(`
     SELECT ia.issue_id, ia.user_id, u.display_name
@@ -218,12 +264,10 @@ export async function getFullIssues(): Promise<FrontendIssue[]> {
     WHERE ia.issue_id IN (${placeholders})
   `).bind(...issueIds).all();
 
-  // Batch fetch attachments for all issues
   const attachmentsResult = await db.prepare(`
     SELECT * FROM attachments WHERE issue_id IN (${placeholders})
   `).bind(...issueIds).all();
 
-  // Build lookup maps
   const assigneesByIssue = new Map<number, { userId: number; displayName: string }[]>();
   for (const row of assigneesResult.results as Record<string, unknown>[]) {
     const issueId = row.issue_id as number;
@@ -278,7 +322,7 @@ export async function getFullComments(): Promise<Array<{ id: number; issueId: nu
     FROM comments c
     LEFT JOIN users u ON c.author_id = u.id
     ORDER BY c.created_at DESC
-  `).all();
+  `).bind().all();
   return result.results.map((row: Record<string, unknown>) => ({
     id: row.id as number,
     issueId: row.issue_id as number,
@@ -297,8 +341,7 @@ export async function getFullActivities(): Promise<Array<{ id: number; issueId: 
     LEFT JOIN users u ON a.actor_id = u.id
     ORDER BY a.created_at DESC
     LIMIT 200
-  `).all();
-  // Return in chronological order (oldest first) for display
+  `).bind().all();
   return result.results.map((row: Record<string, unknown>) => ({
     id: row.id as number,
     issueId: row.issue_id as number,
@@ -311,7 +354,7 @@ export async function getFullActivities(): Promise<Array<{ id: number; issueId: 
 
 export async function getActiveUsers(): Promise<Array<{ id: number; accountId: string; displayName: string; isActive: boolean }>> {
   const db = bindings().DB;
-  const result = await db.prepare("SELECT id, account_id, display_name, is_active FROM users WHERE is_active = 1 ORDER BY display_name").all();
+  const result = await db.prepare("SELECT id, account_id, display_name, is_active FROM users WHERE is_active = 1 ORDER BY display_name").bind().all();
   return result.results.map((row: Record<string, unknown>) => ({
     id: row.id as number,
     accountId: row.account_id as string,
@@ -322,7 +365,7 @@ export async function getActiveUsers(): Promise<Array<{ id: number; accountId: s
 
 export async function getActiveProjects(): Promise<Array<{ id: number; name: string }>> {
   const db = bindings().DB;
-  const result = await db.prepare("SELECT id, name FROM projects WHERE is_active = 1 AND deleted_at IS NULL ORDER BY name").all();
+  const result = await db.prepare("SELECT id, name FROM projects WHERE is_active = 1 AND deleted_at IS NULL ORDER BY name").bind().all();
   return result.results.map((row: Record<string, unknown>) => ({
     id: row.id as number,
     name: row.name as string,

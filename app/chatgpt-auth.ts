@@ -1,5 +1,4 @@
 import { headers } from "next/headers";
-import { redirect } from "next/navigation";
 
 export type ChatGPTUser = {
   displayName: string;
@@ -7,31 +6,52 @@ export type ChatGPTUser = {
   fullName: string | null;
 };
 
-const USER_EMAIL_HEADER = "oai-authenticated-user-email";
-const USER_FULL_NAME_HEADER = "oai-authenticated-user-full-name";
-const USER_FULL_NAME_ENCODING_HEADER =
-  "oai-authenticated-user-full-name-encoding";
-const PERCENT_ENCODED_UTF8 = "percent-encoded-utf-8";
-const SIGN_IN_PATH = "/signin-with-chatgpt";
-const SIGN_OUT_PATH = "/signout-with-chatgpt";
-const CALLBACK_PATH = "/callback";
+function safeDecodeURIComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
 
+/**
+ * 在 CatPaw cloudnative 环境中，美团 SSO 网关会注入用户身份相关的请求头。
+ * 这里兼容多种常见的头命名，保证能取到登录用户。
+ */
 export async function getChatGPTUser(): Promise<ChatGPTUser | null> {
   const requestHeaders = await headers();
-  const email = requestHeaders.get(USER_EMAIL_HEADER);
-  if (!email) return null;
 
-  const encodedFullName = requestHeaders.get(USER_FULL_NAME_HEADER);
+  // 美团 SSO 常见头：ssoid / x-sso-username / x-employee-name 等
+  const email =
+    requestHeaders.get("oai-authenticated-user-email") ||
+    requestHeaders.get("x-sso-email") ||
+    requestHeaders.get("x-mis") ||
+    requestHeaders.get("x-employee-email") ||
+    "";
+
+  const fullNameRaw =
+    requestHeaders.get("oai-authenticated-user-full-name") ||
+    requestHeaders.get("x-sso-username") ||
+    requestHeaders.get("x-employee-name") ||
+    requestHeaders.get("x-display-name") ||
+    "";
+
+  const encoding = requestHeaders.get("oai-authenticated-user-full-name-encoding");
   const fullName =
-    encodedFullName &&
-    requestHeaders.get(USER_FULL_NAME_ENCODING_HEADER) === PERCENT_ENCODED_UTF8
-      ? safeDecodeURIComponent(encodedFullName)
-      : null;
+    fullNameRaw &&
+    (encoding === "percent-encoded-utf-8" || /%[0-9A-Fa-f]{2}/.test(fullNameRaw))
+      ? safeDecodeURIComponent(fullNameRaw)
+      : fullNameRaw || null;
+
+  if (!email && !fullName) return null;
+
+  const account = email || fullName || "";
+  const display = fullName || email || account;
 
   return {
-    displayName: fullName ?? email,
-    email,
-    fullName,
+    displayName: display,
+    email: account,
+    fullName: fullName ?? null,
   };
 }
 
@@ -40,47 +60,14 @@ export async function requireChatGPTUser(
 ): Promise<ChatGPTUser> {
   const user = await getChatGPTUser();
   if (user) return user;
-
-  redirect(chatGPTSignInPath(returnTo));
+  // 无登录态时返回一个 401，前端可引导刷新或联系管理员
+  throw new Error("UNAUTHENTICATED");
 }
 
 export function chatGPTSignInPath(returnTo: string): string {
-  const safeReturnTo = safeRelativeReturnPath(returnTo);
-  return `${SIGN_IN_PATH}?return_to=${encodeURIComponent(safeReturnTo)}`;
+  return `/?return_to=${encodeURIComponent(returnTo)}`;
 }
 
 export function chatGPTSignOutPath(returnTo = "/"): string {
-  const safeReturnTo = safeRelativeReturnPath(returnTo);
-  return `${SIGN_OUT_PATH}?return_to=${encodeURIComponent(safeReturnTo)}`;
-}
-
-function safeRelativeReturnPath(value: string): string {
-  if (!value.startsWith("/") || value.startsWith("//")) return "/";
-
-  let url: URL;
-  try {
-    url = new URL(value, "https://app.local");
-  } catch {
-    return "/";
-  }
-  if (url.origin !== "https://app.local") return "/";
-  if (isReservedAuthPath(url.pathname)) return "/";
-
-  return `${url.pathname}${url.search}${url.hash}`;
-}
-
-function isReservedAuthPath(pathname: string): boolean {
-  return (
-    pathname === SIGN_IN_PATH ||
-    pathname === SIGN_OUT_PATH ||
-    pathname === CALLBACK_PATH
-  );
-}
-
-function safeDecodeURIComponent(value: string): string | null {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return null;
-  }
+  return `/?return_to=${encodeURIComponent(returnTo)}`;
 }
