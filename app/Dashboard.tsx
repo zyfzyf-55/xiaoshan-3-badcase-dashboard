@@ -388,16 +388,21 @@ export default function Dashboard() {
 
   // Redirect to login if not authenticated
   if (!currentUser) {
-    const currentUrl = typeof window !== "undefined" ? window.location.href : "";
-    const loginUrl = `https://ssosv.sankuai.com/sson/login?service=${encodeURIComponent(currentUrl)}`;
-    if (typeof window !== "undefined") {
-      // Auto-redirect after showing message briefly
-      setTimeout(() => { window.location.href = loginUrl; }, 1500);
-    }
-    return <div className="app-shell"><div className="main"><div className="loading-state" style={{ flexDirection: "column", gap: 12 }}>
-      <Loader2 className="spin" size={32} />
-      <span>未登录，正在跳转到美团 SSO 登录页…</span>
-      <a href={loginUrl} style={{ color: "#2563eb", fontSize: 14 }}>如果没有自动跳转，请点击这里</a>
+    return <div className="app-shell"><div className="main"><div className="loading-state" style={{ flexDirection: "column", gap: 16, padding: 40 }}>
+      <UserRound size={40} />
+      <span style={{ fontSize: 16, fontWeight: 500 }}>需要美团 SSO 登录</span>
+      <span style={{ fontSize: 13, color: "#666", textAlign: "center", maxWidth: 400 }}>
+        请先在新标签页登录美团内网（如 km.sankuai.com 或 123.sankuai.com），<br/>然后刷新此页面。
+      </span>
+      <button
+        onClick={() => window.location.reload()}
+        style={{ marginTop: 8, padding: "8px 24px", background: "#2563eb", color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontSize: 14 }}
+      >
+        我已登录，刷新页面
+      </button>
+      <a href="https://ssosv.sankuai.com/sson/login?service=https%3A%2F%2Fkm.sankuai.com" target="_blank" rel="noopener noreferrer" style={{ fontSize: 12, color: "#2563eb" }}>
+        打开美团 SSO 登录页
+      </a>
     </div></div></div>;
   }
 

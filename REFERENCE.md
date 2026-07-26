@@ -1736,4 +1736,824 @@ export default function Dashboard() {
           <div className="top-actions">
             <button className="icon-btn" onClick={() => fetchData(true)} aria-label="刷新"><RefreshCw size={18} className={refreshing ? "spin" : ""} /></button>
             <button className="icon-btn notification" aria-label="通知"><Bell size={18} /><i /></button>
-            <span className="sync-state"><i /> 60 秒
+            <span className="sync-state"><i /> 60 秒自动刷新</span>
+          </div>
+        </header>
+
+        <div className="content">
+          <div className="page-heading">
+            <div>
+              <h1>{view === "overview" ? "项目总览" : view === "mine" ? "我的待办" : "Badcase & 需求台账"}</h1>
+              <p>{view === "overview" ? "掌握风险、进度与团队负载，让每一项问题都有明确去向。" : view === "mine" ? `聚焦分配给 ${currentUser.displayName} 的未完成事项。` : "统一收集、分配、跟踪多项目中的问题与需求。"}</p>
+            </div>
+            <div className="heading-actions">
+              <button className="secondary" onClick={() => importRef.current?.click()}><Upload size={16} />导入</button>
+              <button className="secondary" onClick={exportExcel}><Download size={16} />导出 Excel</button>
+            </div>
+          </div>
+          <input ref={importRef} type="file" accept=".xlsx,.xls,.csv" hidden onChange={importExcel} />
+
+          {loading ? <LoadingState /> : view === "overview" ? (
+            <Overview issues={issues} activities={activities} onOpen={(issue) => setSelected(issue)} onViewAll={() => setView("issues")} />
+          ) : (
+            <IssueRegistry
+              issues={filtered} total={issues.length} search={search} setSearch={setSearch}
+              projectOptions={projectNames} projects={projects} setProjects={setProjects}
+              priorities={priorities} setPriorities={setPriorities} types={types} setTypes={setTypes}
+              peopleOptions={userNames} assignees={assignees} setAssignees={setAssignees}
+              proposers={proposers} setProposers={setProposers} reset={resetFilters}
+              currentUser={currentUser}
+              onOpen={setSelected} onNew={() => setNewOpen(true)}
+              onProgressUpdated={async () => { await fetchData(true); }}
+              onDeleted={async (count) => { setSelected(null); await fetchData(true); setToast(`已删除 ${count} 条记录`); }}
+            />
+          )}
+        </div>
+      </main>
+
+      {newOpen && <NewIssueModal currentUser={currentUser} people={userOptions} projects={projectOptions} onAddProject={addProject} onRemoveProject={removeProject} onClose={() => setNewOpen(false)} onCreated={async () => { setNewOpen(false); await fetchData(true); setToast("记录创建成功"); }} />}
+      {selected && <DetailDrawer currentUser={currentUser} people={userOptions} projects={projectOptions} issue={selected} comments={comments.filter((c) => c.issueId === selected.id)} onClose={() => setSelected(null)} onUpdated={async () => { await fetchData(true); setToast("更新已保存"); }} />}
+      {toast && <div className="toast"><CheckCircle2 size={18} />{toast}</div>}
+    </div>
+  );
+}
+
+function LoadingState() {
+  return <div className="loading-state"><Loader2 className="spin" /><span>正在同步项目数据…</span></div>;
+}
+
+function Overview({ issues, activities, onOpen, onViewAll }: { issues: Issue[]; activities: Activity[]; onOpen: (issue: Issue) => void; onViewAll: () => void }) {
+  const [activityPerson, setActivityPerson] = useState("");
+  const active = issues.filter((i) => i.progress < 100);
+  const overdue = issues.filter(isOverdue);
+  const p0 = active.filter((i) => i.priority === "P0");
+  const resolved = issues.filter((i) => i.progress === 100);
+  const rate = issues.length ? Math.round(resolved.length / issues.length * 100) : 0;
+  const projectData = [...new Set(issues.map((issue) => issue.project))].map((name) => ({ name: name.replace("小闪3.0-", ""), count: issues.filter((i) => i.project === name).length })).filter((v) => v.count);
+  const maxProject = Math.max(...projectData.map((v) => v.count), 1);
+  const statusData = STATUSES.map((name) => ({ name, count: issues.filter((i) => i.status === name).length }));
+  const workload = [...new Set(active.flatMap((issue) => issue.assignees))].map((name) => ({ name, count: active.filter((i) => i.assignees.includes(name)).length }))
+    .filter((v) => v.count).sort((a, b) => b.count - a.count).slice(0, 5);
+  const maxLoad = Math.max(...workload.map((v) => v.count), 1);
+  const focus = [...active].sort((a, b) => Number(isOverdue(b)) - Number(isOverdue(a)) || PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority)).slice(0, 5);
+  const activityPeople = [...new Set(activities.map((item) => item.author))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+  const visibleActivities = activities
+    .filter((item) => !activityPerson || item.author === activityPerson)
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+    .slice(-100).reverse();
+
+  return <>
+    <section className="metric-grid">
+      <Metric label="进行中事项" value={active.length} note={`共 ${issues.length} 条记录`} icon={<CircleDot />} tone="blue" />
+      <Metric label="逾期未完成" value={overdue.length} note={overdue.length ? "需要优先跟进" : "当前无逾期"} icon={<AlertTriangle />} tone="orange" />
+      <Metric label="P0 事项" value={p0.length} note={p0.length ? "需要优先跟进" : "暂无 P0 事项"} icon={<Zap />} tone="red" />
+      <Metric label="整体完成率" value={`${rate}%`} note={`进度 100% 共 ${resolved.length} 项`} icon={<CheckCircle2 />} tone="green" />
+    </section>
+
+    <section className="dashboard-grid">
+      <div className="panel project-panel">
+        <PanelTitle title="项目分布" subtitle="各项目记录数量" action="查看全部" onAction={onViewAll} />
+        <div className="bar-chart">
+          {projectData.map((item) => <div className="bar-item" key={item.name}>
+            <div className="bar-track"><i style={{ height: `${Math.max(18, item.count / maxProject * 100)}%` }}><span>{item.count}</span></i></div>
+            <b>{item.name}</b>
+          </div>)}
+        </div>
+      </div>
+      <div className="panel status-panel">
+        <PanelTitle title="状态概览" subtitle="当前流转状态" />
+        <div className="status-chart">
+          <div className="donut" style={{ "--a": `${statusData[0].count / Math.max(issues.length, 1) * 360}deg`, "--b": `${(statusData[0].count + statusData[1].count) / Math.max(issues.length, 1) * 360}deg`, "--c": `${(statusData[0].count + statusData[1].count + statusData[2].count) / Math.max(issues.length, 1) * 360}deg` } as React.CSSProperties}><strong>{issues.length}</strong><span>全部记录</span></div>
+          <div className="legend">{statusData.map((s, index) => <div key={s.name}><i className={`legend-${index}`} /><span>{s.name}</span></div>)}</div>
+        </div>
+      </div>
+      <div className="panel workload-panel">
+        <PanelTitle title="承接人负载" subtitle="未完成事项数量" />
+        <div className="workload-list">{workload.map((person, index) => <div key={person.name}>
+          <span className="rank">{index + 1}</span><b>{person.name}</b>
+          <div className="load-track"><i style={{ width: `${person.count / maxLoad * 100}%` }} /></div><strong>{person.count}</strong>
+        </div>)}</div>
+      </div>
+    </section>
+
+    <section className="lower-grid">
+      <div className="panel focus-panel">
+        <PanelTitle title="重点关注" subtitle="按风险与优先级排序" action="进入台账" onAction={onViewAll} />
+        <div className="focus-table">
+          <div className="table-head"><span>事项</span><span>承接人</span><span>DDL</span><span>状态</span></div>
+          {focus.map((issue) => <button key={issue.id} onClick={() => onOpen(issue)}>
+            <span className="focus-title"><PriorityPill priority={issue.priority} /><span><b>{issue.title}</b><small>#{String(issue.id).padStart(4, "0")} · {issue.project}</small></span></span>
+            <PersonNames names={issue.assignees} />
+            <DdlDisplay issue={issue} />
+            <StatusPill status={issue.status} />
+          </button>)}
+        </div>
+      </div>
+      <div className="panel activity-panel">
+        <div className="activity-panel-head"><PanelTitle title="最近动态" subtitle={`团队协作记录 · ${visibleActivities.length} 条`} />
+          <select value={activityPerson} onChange={(event) => setActivityPerson(event.target.value)} aria-label="按人员筛选动态">
+            <option value="">全部人员</option>{activityPeople.map((person) => <option key={person}>{person}</option>)}
+          </select>
+        </div>
+        <div className="activity-list">{visibleActivities.map((item) => {
+          const issue = issues.find((i) => i.id === item.issueId);
+          return <div key={item.id}><span><b>{item.author}</b> {item.action}<small>{issue?.title || `记录 #${item.issueId}`} · {fmtDate(item.createdAt, true)}</small></span></div>;
+        })}{!visibleActivities.length && <div className="subtle-empty">暂无匹配的协作动态</div>}</div>
+      </div>
+    </section>
+  </>;
+}
+
+function Metric({ label, value, note, icon, tone }: { label: string; value: string | number; note: string; icon: React.ReactNode; tone: string }) {
+  return <div className={`metric metric-${tone}`}><div><span>{label}</span><strong>{value}</strong><small>{note}</small></div><i>{icon}</i></div>;
+}
+
+function PanelTitle({ title, subtitle, action, onAction }: { title: string; subtitle: string; action?: string; onAction?: () => void }) {
+  return <div className="panel-title"><div><h2>{title}</h2><span>{subtitle}</span></div>{action && <button onClick={onAction}>{action}<ChevronRight size={15} /></button>}</div>;
+}
+
+function IssueRegistry(props: {
+  issues: Issue[]; total: number; search: string; setSearch: (v: string) => void;
+  projectOptions: string[];
+  projects: string[]; setProjects: (v: string[]) => void;
+  priorities: string[]; setPriorities: (v: string[]) => void; types: string[]; setTypes: (v: string[]) => void;
+  peopleOptions: string[]; assignees: string[]; setAssignees: (v: string[]) => void;
+  proposers: string[]; setProposers: (v: string[]) => void; reset: () => void;
+  currentUser: { id: number; accountId: string; displayName: string };
+  onOpen: (i: Issue) => void; onNew: () => void; onProgressUpdated: () => Promise<void>; onDeleted: (count: number) => Promise<void>;
+}) {
+  const [mode, setMode] = useState<"list" | "board">("list");
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const hasFilter = !!props.search || [props.projects, props.priorities, props.types, props.assignees, props.proposers].some((values) => values.length > 0);
+  const allSelected = props.issues.length > 0 && props.issues.every((issue) => selectedIds.includes(issue.id));
+  useEffect(() => {
+    const visibleIds = new Set(props.issues.map((issue) => issue.id));
+    setSelectedIds((current) => current.filter((id) => visibleIds.has(id)));
+  }, [props.issues]);
+  const toggleOne = (id: number) => setSelectedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
+  const toggleAll = () => setSelectedIds(allSelected ? [] : props.issues.map((issue) => issue.id));
+  async function deleteOne(issue: Issue) {
+    if (!window.confirm(`确认删除「${issue.title}」吗？删除后无法恢复。`)) return;
+    const response = await fetch(`/api/issues/${issue.id}`, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ actorId: props.currentUser.id }) });
+    if (response.ok) {
+      setSelectedIds((current) => current.filter((id) => id !== issue.id));
+      await props.onDeleted(1);
+    }
+  }
+  async function deleteSelected() {
+    if (!selectedIds.length || !window.confirm(`确认删除已选择的 ${selectedIds.length} 条记录吗？删除后无法恢复。`)) return;
+    const response = await fetch("/api/issues", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids: selectedIds, actorId: props.currentUser.id }) });
+    if (response.ok) {
+      const count = selectedIds.length;
+      setSelectedIds([]);
+      await props.onDeleted(count);
+    }
+  }
+  return <div className="registry">
+    <div className="filter-panel">
+      <div className="filter-row">
+        <label className="list-search"><img src="/workbench-icons/search.svg" alt="" /><input value={props.search} onChange={(e) => props.setSearch(e.target.value)} placeholder="搜索记录…" /></label>
+        <MultiSelectFilter icon={<Archive />} label="项目" values={props.projects} onChange={props.setProjects} options={props.projectOptions} />
+        <MultiSelectFilter icon={<SlidersHorizontal />} label="类型" values={props.types} onChange={props.setTypes} options={["badcase", "需求"]} />
+        <MultiSelectFilter icon={<AlertTriangle />} label="优先级" values={props.priorities} onChange={props.setPriorities} options={PRIORITIES} />
+        <MultiSelectFilter icon={<UserRound />} label="提出人" values={props.proposers} onChange={props.setProposers} options={props.peopleOptions} />
+        <MultiSelectFilter icon={<UserRound />} label="承接人" values={props.assignees} onChange={props.setAssignees} options={props.peopleOptions} />
+        {hasFilter && <button className="reset" onClick={props.reset}><X size={15} />清空</button>}
+      </div>
+      <div className="list-toolbar">
+        <div className="toolbar-summary">
+          <span>共 <b>{props.issues.length}</b> 条结果 {props.issues.length !== props.total && `· 已从 ${props.total} 条中筛选`}</span>
+          {mode === "list" && props.issues.length > 0 && <button className="select-all-action" onClick={toggleAll}><FilterCheckBox checked={allSelected} />{allSelected ? "取消全选" : "全选"}</button>}
+          {!!selectedIds.length && <span className="selected-count">已选 {selectedIds.length} 条</span>}
+        </div>
+        <div className="list-tools">
+          {!!selectedIds.length && <button className="danger-button" onClick={deleteSelected}><Trash2 size={15} />批量删除</button>}
+          <button className="primary toolbar-new" onClick={props.onNew}><Plus size={15} />新建记录</button>
+          <div className="mode-switch"><button className={mode === "list" ? "active" : ""} onClick={() => setMode("list")}><ListFilter size={15} />列表</button><button className={mode === "board" ? "active" : ""} onClick={() => setMode("board")}><LayoutDashboard size={15} />看板</button></div>
+        </div>
+      </div>
+    </div>
+    {mode === "list" ? <IssueTable currentUser={props.currentUser} issues={props.issues} selectedIds={selectedIds} allSelected={allSelected} onToggle={toggleOne} onToggleAll={toggleAll} onDelete={deleteOne} onOpen={props.onOpen} onNew={props.onNew} onProgressUpdated={props.onProgressUpdated} /> : <Kanban issues={props.issues} onOpen={props.onOpen} />}
+  </div>;
+}
+
+function MultiSelectFilter({ icon, label, values, onChange, options }: {
+  icon: React.ReactNode; label: string; values: string[]; onChange: (values: string[]) => void; options: readonly string[];
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const closeOnOutside = (event: MouseEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", closeOnOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("mousedown", closeOnOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [open]);
+  const toggle = (value: string) => onChange(values.includes(value) ? values.filter((item) => item !== value) : [...values, value]);
+  const display = values.length === 0 ? `全部${label}` : values.length === 1 ? values[0] : label;
+  return <div ref={rootRef} className={`multi-filter ${open ? "open" : ""}`}>
+    <button type="button" className="filter-trigger" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+      {icon}<span>{display}</span>{values.length > 0 && <em>{values.length}</em>}<ChevronDown size={14} />
+    </button>
+    {open && <div className="multi-menu">
+      <button type="button" className={!values.length ? "selected" : ""} onClick={() => onChange([])}>
+        <FilterCheckBox checked={!values.length} /><span>全部{label}</span>
+      </button>
+      {options.map((value) => <button type="button" key={value} className={values.includes(value) ? "selected" : ""} onClick={() => toggle(value)}>
+        <FilterCheckBox checked={values.includes(value)} /><span>{value}</span>
+      </button>)}
+    </div>}
+  </div>;
+}
+
+function FilterCheckBox({ checked }: { checked: boolean }) {
+  return <span className={`filter-checkbox ${checked ? "checked" : ""}`} aria-hidden="true">
+    {checked && <svg viewBox="0 0 16 16"><path d="M3.5 8.2 6.5 11l6-6" /></svg>}
+  </span>;
+}
+
+function InlineProgressEditor({ currentUser, issue, onSaved }: { currentUser: { id: number; accountId: string; displayName: string }; issue: Issue; onSaved: () => Promise<void> }) {
+  const [value, setValue] = useState(issue.progress);
+  const [saving, setSaving] = useState(false);
+  const savedValue = useRef(issue.progress);
+  useEffect(() => {
+    setValue(issue.progress);
+    savedValue.current = issue.progress;
+  }, [issue.progress]);
+  async function commit() {
+    if (saving || value === savedValue.current) return;
+    setSaving(true);
+    const response = await fetch(`/api/issues/${issue.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ progress: value, actorId: currentUser.id }),
+    });
+    if (response.ok) {
+      savedValue.current = value;
+      await onSaved();
+    } else {
+      setValue(savedValue.current);
+    }
+    setSaving(false);
+  }
+  return <span className={`issue-inline-progress editable ${saving ? "saving" : ""}`} onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+    <input aria-label={`调整 ${issue.title} 的进度`} type="range" min="0" max="100" step="5" value={value} onChange={(event) => setValue(Number(event.target.value))} onPointerUp={commit} onKeyUp={(event) => ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) && commit()} onBlur={commit} style={{ "--progress": `${value}%` } as React.CSSProperties} />
+    <em>{value}%</em>
+  </span>;
+}
+
+type SortKey = "title" | "project" | "type" | "priority" | "submitter" | "assignees" | "ddl" | "progress";
+
+function SortHeader({ label, column, sortKey, direction, onSort }: {
+  label: string; column: SortKey; sortKey: SortKey; direction: "asc" | "desc";
+  onSort: (key: SortKey, direction: "asc" | "desc") => void;
+}) {
+  const active = sortKey === column;
+  return <span className={`sort-header ${active ? "active" : ""}`}>
+    <span>{label}</span>
+    <span className="sort-actions">
+      <button type="button" className={active && direction === "asc" ? "active" : ""} onClick={() => onSort(column, "asc")} aria-label={`${label}正序排列`} title="正序排列">
+        <ArrowUp />
+      </button>
+      <button type="button" className={active && direction === "desc" ? "active" : ""} onClick={() => onSort(column, "desc")} aria-label={`${label}倒序排列`} title="倒序排列">
+        <ArrowDown />
+      </button>
+    </span>
+  </span>;
+}
+
+function IssueTable({ currentUser, issues, selectedIds, allSelected, onToggle, onToggleAll, onDelete, onOpen, onNew, onProgressUpdated }: {
+  currentUser: { id: number; accountId: string; displayName: string }; issues: Issue[]; selectedIds: number[]; allSelected: boolean;
+  onToggle: (id: number) => void; onToggleAll: () => void; onDelete: (issue: Issue) => void;
+  onOpen: (i: Issue) => void; onNew: () => void; onProgressUpdated: () => Promise<void>;
+}) {
+  const [sortKey, setSortKey] = useState<SortKey>("title");
+  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
+  const sortBy = (key: SortKey, direction: "asc" | "desc") => {
+    setSortKey(key);
+    setSortDirection(direction);
+  };
+  const sortedIssues = useMemo(() => [...issues].sort((left, right) => {
+    const value = (issue: Issue) => {
+      if (sortKey === "assignees") return issue.assignees.join("、");
+      if (sortKey === "ddl") return issue.ddl || "";
+      if (sortKey === "progress") return issue.progress;
+      return issue[sortKey];
+    };
+    const a = value(left);
+    const b = value(right);
+    const result = typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b), "zh-CN", { numeric: true });
+    return sortDirection === "asc" ? result : -result;
+  }), [issues, sortDirection, sortKey]);
+  if (!issues.length) return <div className="panel"><Empty text="没有匹配的记录" /></div>;
+  return <div className="panel issue-table">
+    <div className="issue-head">
+      <button className="row-select" onClick={onToggleAll} aria-label={allSelected ? "取消全选" : "全选"}><FilterCheckBox checked={allSelected} /></button>
+      <SortHeader label="事项" column="title" sortKey={sortKey} direction={sortDirection} onSort={sortBy} />
+      <SortHeader label="项目" column="project" sortKey={sortKey} direction={sortDirection} onSort={sortBy} />
+      <SortHeader label="类型" column="type" sortKey={sortKey} direction={sortDirection} onSort={sortBy} />
+      <SortHeader label="优先级" column="priority" sortKey={sortKey} direction={sortDirection} onSort={sortBy} />
+      <SortHeader label="提出人" column="submitter" sortKey={sortKey} direction={sortDirection} onSort={sortBy} />
+      <SortHeader label="承接人" column="assignees" sortKey={sortKey} direction={sortDirection} onSort={sortBy} />
+      <SortHeader label="DDL" column="ddl" sortKey={sortKey} direction={sortDirection} onSort={sortBy} />
+      <SortHeader label="进度" column="progress" sortKey={sortKey} direction={sortDirection} onSort={sortBy} />
+      <span>操作</span>
+    </div>
+    {sortedIssues.map((issue) => <div className={`issue-row ${selectedIds.includes(issue.id) ? "selected" : ""}`} key={issue.id} role="button" tabIndex={0} onClick={() => onOpen(issue)} onKeyDown={(event) => event.key === "Enter" && onOpen(issue)}>
+      <button className="row-select" onClick={(event) => { event.stopPropagation(); onToggle(issue.id); }} aria-label={selectedIds.includes(issue.id) ? `取消选择 ${issue.title}` : `选择 ${issue.title}`}><FilterCheckBox checked={selectedIds.includes(issue.id)} /></button>
+      <span className="issue-main"><span className="type-mark" aria-hidden="true" style={{ width: 2, height: 10, display: "block", flex: "none", borderRadius: 1, backgroundColor: issue.type === "badcase" ? "var(--danger)" : "var(--demand)" }} /><span><b>{issue.title}</b></span></span>
+      <span className="project-name">{issue.project.replace("小闪3.0-", "")}</span>
+      <span className={`tiny-type type-${issue.type}`}>{issue.type}</span>
+      <PriorityPill priority={issue.priority} />
+      <PersonNames names={[issue.submitter]} />
+      <PersonNames names={issue.assignees} />
+      <DdlDisplay issue={issue} />
+      <span className="progress-cell"><InlineProgressEditor currentUser={currentUser} issue={issue} onSaved={onProgressUpdated} /><StatusPill status={issue.status} /></span>
+      <button className="row-delete" onClick={(event) => { event.stopPropagation(); onDelete(issue); }} aria-label={`删除 ${issue.title}`} title="删除"><Trash2 size={15} /></button>
+    </div>)}
+    <button className="add-row" onClick={onNew}><Plus size={16} />添加一条新记录</button>
+  </div>;
+}
+
+function Kanban({ issues, onOpen }: { issues: Issue[]; onOpen: (i: Issue) => void }) {
+  return <div className="kanban">{STATUSES.map((status) => {
+    const list = issues.filter((i) => i.status === status);
+    return <section key={status}><div className="kanban-head"><StatusPill status={status} /><b>{list.length}</b></div>
+      <div className="kanban-list">{list.map((issue) => <button key={issue.id} onClick={() => onOpen(issue)}>
+        <div><PriorityPill priority={issue.priority} /><span className={`tiny-type type-${issue.type}`}>{issue.type}</span></div>
+        <h3>{issue.title}</h3><p>{issue.project}</p>
+        <div className="kanban-meta"><PersonNames names={issue.assignees} /><DdlDisplay issue={issue} /></div>
+        <div className="card-progress"><i style={{ width: `${issue.progress}%` }} /></div>
+      </button>)}{!list.length && <div className="kanban-empty">暂无记录</div>}</div>
+    </section>;
+  })}</div>;
+}
+
+function NewIssueModal({ currentUser, people, projects, onAddProject, onRemoveProject, onClose, onCreated }: {
+  currentUser: { id: number; accountId: string; displayName: string }; people: UserOption[]; projects: ProjectOption[]; onAddProject: (name: string) => void; onRemoveProject: (name: string) => void; onClose: () => void; onCreated: () => void;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [resolvingLink, setResolvingLink] = useState(false);
+  const [addingProject, setAddingProject] = useState(false);
+  const [newProject, setNewProject] = useState("");
+  const [form, setForm] = useState({ title: "", type: "badcase", projectId: projects[0]?.id || 0, priority: "P1", description: "", assigneeIds: [currentUser.id], ddl: "" });
+  const set = (key: string, value: unknown) => setForm((old) => ({ ...old, [key]: value }));
+  const confirmProject = () => {
+    const name = newProject.trim();
+    if (!name) return;
+    onAddProject(name);
+    setNewProject("");
+    setAddingProject(false);
+  };
+  const deleteProject = (name: string) => {
+    if (projects.length <= 1) return;
+    onRemoveProject(name);
+    const current = projects.find((p) => p.name === name);
+    if (form.projectId === current?.id) set("projectId", projects.find((p) => p.name !== name)?.id || 0);
+  };
+  async function upload(event: ChangeEvent<HTMLInputElement>) {
+    const selected = [...(event.target.files || [])];
+    setUploading(true);
+    for (const file of selected) {
+      const body = new FormData(); body.append("file", file);
+      const response = await fetch("/api/attachments", { method: "POST", body });
+      if (response.ok) { const data = await response.json(); setFiles((old) => [...old, data.attachment]); }
+    }
+    setUploading(false);
+  }
+  async function addLink() {
+    const url = linkUrl.trim();
+    if (!/^https?:\/\//i.test(url)) return;
+    setResolvingLink(true);
+    const name = await resolveLinkTitle(url);
+    setFiles((old) => [...old, { key: `link-${Date.now()}`, name, size: 0, type: "link", url }]);
+    setLinkUrl("");
+    setResolvingLink(false);
+  }
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!form.ddl || !form.projectId) return;
+    setSaving(true);
+    const response = await fetch("/api/issues", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...form, attachments: files, submitterId: currentUser.id }) });
+    setSaving(false); if (response.ok) onCreated();
+  }
+  return <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <form className="modal" onSubmit={submit}>
+      <div className="modal-head"><div><span className="modal-icon"><Plus /></span><div><h2>新建记录</h2><p>记录一个 Badcase 或需求，并明确后续承接。</p></div></div><button type="button" onClick={onClose}><X /></button></div>
+      <div className="form-body">
+        <div className="type-toggle"><button type="button" className={form.type === "badcase" ? "active badcase" : ""} onClick={() => set("type", "badcase")}><AlertTriangle />Badcase<span>问题与异常</span></button><button type="button" className={form.type === "需求" ? "active demand" : ""} onClick={() => set("type", "需求")}><Sparkles />需求<span>功能与优化</span></button></div>
+        <label className="field full"><span>标题 <b>*</b></span><input required autoFocus value={form.title} onChange={(e) => set("title", e.target.value)} placeholder="用一句话描述问题或需求" /></label>
+        <div className="field full description-field">
+          <span>详细描述 <small>选填</small></span>
+          <textarea value={form.description} onChange={(e) => set("description", e.target.value)} placeholder="请说明复现步骤、预期结果与实际结果，或补充需求背景…" rows={5} />
+          <div className="description-support">
+            <label className="upload-zone description-upload"><input type="file" multiple onChange={upload} /><Upload /><span><b>{uploading ? "正在上传…" : "上传截图或日志"}</b><small>支持图片、文档、压缩包，单个文件不超过 10MB</small></span></label>
+            <div className="attachment-link-row"><Link2 size={16} /><input value={linkUrl} onChange={(event) => setLinkUrl(event.target.value)} onKeyDown={(event) => event.key === "Enter" && (event.preventDefault(), addLink())} placeholder="粘贴学城链接，如 https://km.sankuai.com/..." /><button type="button" onClick={addLink} disabled={resolvingLink || !/^https?:\/\//i.test(linkUrl.trim())}>{resolvingLink ? "解析中…" : "添加链接"}</button></div>
+            {!!files.length && <div className="file-list">{files.map((f) => <span key={f.key}>{f.type === "link" ? <Link2 size={14} /> : <Paperclip size={14} />}{f.name}<button type="button" onClick={() => setFiles(files.filter((x) => x.key !== f.key))}><X size={13} /></button></span>)}</div>}
+          </div>
+        </div>
+        <label className="field full proposer-field"><span>提出人</span><input value={currentUser.displayName} disabled /></label>
+        <div className="form-grid">
+          <div className="field project-field">
+            <span>所属项目 <b>*</b><button type="button" onClick={() => setAddingProject((value) => !value)}><Plus size={13} />新增项目</button></span>
+            <select value={form.projectId} onChange={(e) => set("projectId", Number(e.target.value))}>{projects.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select>
+            {addingProject && <div className="add-project-row">
+              <input autoFocus value={newProject} onChange={(e) => setNewProject(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), confirmProject())} placeholder="输入项目名称" />
+              <button type="button" onClick={confirmProject} disabled={!newProject.trim()}>添加</button>
+              <button type="button" onClick={() => { setAddingProject(false); setNewProject(""); }}>取消</button>
+            </div>}
+            {addingProject && <div className="project-manage-list">{projects.map((p) => <div key={p.id}><span>{p.name}</span><button type="button" disabled={projects.length <= 1} onClick={() => deleteProject(p.name)} aria-label={`删除项目 ${p.name}`}><Trash2 /></button></div>)}</div>}
+          </div>
+          <label className="field"><span>优先级 <b>*</b></span><select value={form.priority} onChange={(e) => set("priority", e.target.value)}>{PRIORITIES.map((v) => <option key={v} value={v}>{v}</option>)}</select></label>
+          <label className="field"><span>承接人</span><select value="" onChange={(e) => { const id = Number(e.target.value); if (id && !form.assigneeIds.includes(id)) set("assigneeIds", [...form.assigneeIds, id]); }}><option value="">选择承接人</option>{people.map((v) => <option key={v.id} value={v.id}>{v.displayName}</option>)}</select><div className="selected-people">{form.assigneeIds.map((id) => { const person = people.find((p) => p.id === id); return person ? <button type="button" key={id} onClick={() => set("assigneeIds", form.assigneeIds.filter((a) => a !== id))}>{person.displayName}<X size={12} /></button> : null; })}</div></label>
+          <div className="field"><span>期望完成时间（DDL） <b>*</b></span><DatePicker value={form.ddl} onChange={(value) => set("ddl", value)} /></div>
+        </div>
+      </div>
+      <div className="modal-foot"><span><span className="shortcut-key">⌘</span><span className="shortcut-key">↵</span> 快速提交</span><div><button type="button" className="secondary" onClick={onClose}>取消</button><button className="primary" disabled={saving || !form.ddl || !form.projectId} title={!form.ddl ? "请先设置 DDL" : undefined}>{saving && <Loader2 className="spin" />}创建记录<ArrowRight /></button></div></div>
+    </form>
+  </div>;
+}
+
+function DetailDrawer({ currentUser, people, projects, issue, comments, onClose, onUpdated }: {
+  currentUser: { id: number; accountId: string; displayName: string }; people: UserOption[]; projects: ProjectOption[]; issue: Issue; comments: Comment[]; onClose: () => void; onUpdated: () => void;
+}) {
+  const [title, setTitle] = useState(issue.title);
+  const [description, setDescription] = useState(issue.description);
+  const [type, setType] = useState<Issue["type"]>(issue.type);
+  const [projectId, setProjectId] = useState(issue.projectId);
+  const [priority, setPriority] = useState<Issue["priority"]>(issue.priority);
+  const [ddl, setDdl] = useState(issue.ddl || "");
+  const [progressText, setProgressText] = useState(issue.progressText);
+  const [assigneeIds, setAssigneeIds] = useState<number[]>(issue.assigneeIds);
+  const [attachments, setAttachments] = useState(issue.attachments);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [resolvingLink, setResolvingLink] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [comment, setComment] = useState("");
+  const [saving, setSaving] = useState(false);
+  async function uploadAttachment(event: ChangeEvent<HTMLInputElement>) {
+    setUploading(true);
+    for (const file of [...(event.target.files || [])]) {
+      const body = new FormData(); body.append("file", file);
+      const response = await fetch("/api/attachments", { method: "POST", body });
+      if (response.ok) {
+        const data = await response.json();
+        setAttachments((old) => [...old, data.attachment]);
+      }
+    }
+    event.target.value = "";
+    setUploading(false);
+  }
+  async function addAttachmentLink() {
+    const url = linkUrl.trim();
+    if (!/^https?:\/\//i.test(url)) return;
+    setResolvingLink(true);
+    const name = await resolveLinkTitle(url);
+    setAttachments((old) => [...old, { key: `link-${Date.now()}`, name, size: 0, type: "link", url }]);
+    setLinkUrl("");
+    setResolvingLink(false);
+  }
+  async function update() {
+    if (!title.trim() || !projectId || !ddl) return;
+    setSaving(true);
+    const response = await fetch(`/api/issues/${issue.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        title: title.trim(), description: description.trim(), type, projectId, priority, ddl,
+        progressText, assigneeIds, attachments, actorId: currentUser.id,
+      }),
+    });
+    setSaving(false); if (response.ok) { onUpdated(); onClose(); }
+  }
+  async function addComment() {
+    if (!comment.trim()) return;
+    setSaving(true);
+    const response = await fetch(`/api/issues/${issue.id}/comments`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ authorId: currentUser.id, content: comment }) });
+    setSaving(false); if (response.ok) { setComment(""); onUpdated(); }
+  }
+  const derivedStatus = statusFromProgress(issue.progress);
+  return <div className="drawer-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <aside className="drawer">
+      <div className="drawer-head"><div><span>#{String(issue.id).padStart(4, "0")}</span><PriorityPill priority={priority} /><span className={`tiny-type type-${type}`}>{type}</span></div><button onClick={onClose}><X /></button></div>
+      <div className="drawer-scroll">
+        <section className="record-editor">
+          <div className="type-toggle edit-type-toggle">
+            <button type="button" className={type === "badcase" ? "active badcase" : ""} onClick={() => setType("badcase")}><AlertTriangle /><span><strong>Badcase</strong><small>问题与异常</small></span></button>
+            <button type="button" className={type === "需求" ? "active demand" : ""} onClick={() => setType("需求")}><Sparkles /><span><strong>需求</strong><small>功能与优化</small></span></button>
+          </div>
+          <label className="field"><span>标题 <b>*</b></span><input value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+          <label className="field"><span>详细描述 <small>选填</small></span><textarea rows={5} value={description} onChange={(e) => setDescription(e.target.value)} /></label>
+          <div className="detail-attachments"><h4>补充资料 <em>{attachments.length}</em></h4>
+          {!!attachments.length && <div className="attachments">{attachments.map((file) => <div className="attachment-item" key={file.key}><a href={file.url} target="_blank">{file.type === "link" ? <Link2 /> : <Paperclip />}<span><AttachmentName file={file} /><small>{file.type === "link" ? file.url : `${Math.max(1, Math.round(file.size / 1024))} KB`}</small></span><Download /></a><button type="button" onClick={() => setAttachments(attachments.filter((item) => item.key !== file.key))}><X size={14} /></button></div>)}</div>}
+          <label className="upload-zone detail-upload"><input type="file" multiple onChange={uploadAttachment} /><Upload /><span><b>{uploading ? "正在上传…" : "上传文件"}</b><small>图片、文档、日志或压缩包</small></span></label>
+          <div className="attachment-link-row"><Link2 size={16} /><input value={linkUrl} onChange={(event) => setLinkUrl(event.target.value)} onKeyDown={(event) => event.key === "Enter" && (event.preventDefault(), addAttachmentLink())} placeholder="粘贴学城链接" /><button type="button" onClick={addAttachmentLink} disabled={resolvingLink || !/^https?:\/\//i.test(linkUrl.trim())}>{resolvingLink ? "解析中…" : "添加"}</button></div>
+          </div>
+          <div className="edit-form-grid">
+            <label className="field"><span>所属项目 <b>*</b></span><select value={projectId} onChange={(e) => setProjectId(Number(e.target.value))}>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+            <label className="field"><span>优先级 <b>*</b></span><select value={priority} onChange={(e) => setPriority(e.target.value as Issue["priority"])}>{PRIORITIES.map((value) => <option key={value}>{value}</option>)}</select></label>
+            <div className="field"><span>期望完成时间（DDL） <b>*</b></span><DatePicker value={ddl} onChange={setDdl} /></div>
+            <label className="field"><span>承接人</span><select value="" onChange={(e) => { const id = Number(e.target.value); if (id && !assigneeIds.includes(id)) setAssigneeIds([...assigneeIds, id]); }}><option value="">添加承接人</option>{people.filter((p) => !assigneeIds.includes(p.id)).map((p) => <option key={p.id} value={p.id}>{p.displayName}</option>)}</select></label>
+          </div>
+          <div className="selected-people">{assigneeIds.map((id) => { const person = people.find((p) => p.id === id); return person ? <button type="button" key={id} onClick={() => setAssigneeIds(assigneeIds.filter((a) => a !== id))}>{person.displayName}<X size={12} /></button> : null; })}</div>
+          <div className="detail-meta"><span><UserRound />提出人：{issue.submitter}</span><span><Clock3 />{fmtDate(issue.submittedAt, true)}</span></div>
+        </section>
+        <section className="progress-editor">
+          <h3>处理说明</h3>
+          <div className="derived-status"><span>当前状态</span><StatusPill status={derivedStatus} /></div>
+          <label><span>进度说明</span><textarea rows={3} value={progressText} onChange={(e) => setProgressText(e.target.value)} placeholder="补充当前进展、阻塞点或下一步…" /></label>
+          <button className="primary save-update" onClick={update} disabled={saving || !title.trim() || !projectId || !ddl}>{saving && <Loader2 className="spin" />}保存更新</button>
+        </section>
+        <section className="comments"><h3>处理备注 <em>{comments.length}</em></h3>
+          <div className="comment-box"><textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder="追加处理记录，支持多人协作…" rows={3} /><button onClick={addComment} disabled={!comment.trim() || saving}>发送</button></div>
+          <div className="comment-list">{comments.map((item) => <div key={item.id}><div><p><b>{item.author}</b><span>{fmtDate(item.createdAt, true)}</span></p><div>{item.content}</div></div></div>)}{!comments.length && <div className="subtle-empty">还没有处理备注</div>}</div>
+        </section>
+      </div>
+      <div className="drawer-foot"><span><Clock3 />DDL {fmtDate(ddl)} {isOverdue({ ...issue, ddl }) && <b>已逾期</b>}</span><StatusPill status={derivedStatus} /></div>
+    </aside>
+  </div>;
+}
+```
+
+---
+
+## 9. 全局样式 — app/globals.css
+
+```css
+@import "tailwindcss";
+
+:root {
+  --text: #111111;
+  --title: #222222;
+  --secondary: #666666;
+  --muted: #999999;
+  --line: #eeeeee;
+  --line-strong: #e2e2e2;
+  --page: #fafaf9;
+  --surface: #ffffff;
+  --soft: #f5f6fa;
+  --aside: #f7faff;
+  --active: #edf2ff;
+  --hover: #f2f4f8;
+  --selected: #f3f6fc;
+  --brand: #315fdb;
+  --brand-soft: #edf2ff;
+  --progress-color: #168a96;
+  --danger: #d94b55;
+  --danger-soft: #fff0f1;
+  --warning: #b9782d;
+  --warning-soft: #fff5e8;
+  --success: #2f8063;
+  --success-soft: #edf7f2;
+  --status-pending: #f2b84b;
+  --status-active: #315fdb;
+  --status-done: #d94b55;
+  --people: #4f7469;
+  --people-soft: #edf4f1;
+  --demand: #315fdb;
+  --demand-soft: #edf2ff;
+  --slate: #68717d;
+  --slate-soft: #f1f2f4;
+  --blue: var(--brand);
+  --blue-bright: var(--brand);
+  --green: var(--success);
+  --orange: var(--warning);
+  --red: var(--danger);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 100%; min-height: 100%; background: var(--page); color: var(--text); }
+body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 14px; -webkit-font-smoothing: antialiased; }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+
+.app-shell { height: 100vh; padding: 0 20px 20px 0; display: flex; overflow: hidden; background: var(--page); }
+.sidebar { min-width: 40px; height: 100%; padding: 0 8px 12px; display: flex; flex-direction: column; overflow: hidden; background: var(--aside); transition: width .18s ease; }
+.brand { height: 64px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 8px; }
+.brand > strong { overflow: hidden; color: var(--title); font-family: FZLanTingHeiS-B-GB, "PingFang SC", sans-serif; font-size: 16px; font-weight: 500; line-height: 24px; white-space: nowrap; }
+.side-nav { display: flex; flex-direction: column; gap: 4px; }
+.side-nav button { width: 100%; height: 36px; padding: 0 10px; display: flex; align-items: center; gap: 10px; overflow: hidden; border: 0; border-radius: 8px; background: transparent; color: var(--title); text-align: left; }
+.side-nav button:hover { background: var(--hover); }
+.side-nav button.active { background: var(--active); color: var(--brand); }
+.side-nav button > img { width: 16px; height: 16px; flex: none; }
+.side-nav button span { min-width: 0; flex: 1; overflow: hidden; font-size: 14px; white-space: nowrap; text-overflow: ellipsis; }
+.side-nav button em { min-width: 22px; height: 20px; padding: 0 6px; display: grid; place-items: center; border-radius: 10px; background: var(--brand-soft); color: var(--brand); font-size: 11px; font-style: normal; }
+.side-summary { margin: auto 4px 12px; padding: 12px; border-radius: 8px; background: var(--soft); }
+.side-summary > div:first-child { display: flex; align-items: baseline; justify-content: space-between; color: var(--secondary); font-size: 12px; }
+.side-summary strong { color: var(--title); font-size: 20px; font-weight: 500; }
+.mini-progress { height: 4px; margin: 9px 0 7px; overflow: hidden; border-radius: 4px; background: #e6e9ef; }
+.mini-progress i { display: block; height: 100%; border-radius: inherit; background: var(--progress-color); }
+.side-summary small { color: var(--muted); font-size: 11px; }
+.user-card { min-height: 48px; display: flex; align-items: center; gap: 8px; padding: 8px 6px; border-top: 1px solid var(--line); }
+.user-card { width: 100%; border-right: 0; border-bottom: 0; border-left: 0; color: inherit; background: transparent; text-align: left; }
+.user-card:hover { background: var(--hover); }
+.user-card div { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.user-card strong { color: var(--title); font-size: 12px; font-weight: 500; }
+.user-card div span { color: var(--muted); font-size: 11px; }
+.user-card > svg { color: var(--muted); }
+.aside-divider { width: 6px; height: 100%; flex: none; position: relative; background: var(--aside); cursor: col-resize; }
+.aside-divider::after { content: ""; width: 1px; position: absolute; inset: 0 auto 0 2px; background: transparent; }
+.aside-divider:hover::after { background: #b9c9e8; }
+
+.main { min-width: 0; height: 100%; flex: 1; display: flex; flex-direction: column; overflow: hidden; border-radius: 0 0 8px 0; background: var(--surface); }
+.topbar { height: 64px; flex: none; padding: 0 20px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--line); background: white; }
+.list-search > img { width: 16px; height: 16px; opacity: .62; }
+.list-search input::placeholder { color: #a1a8b4; }
+.top-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.icon-btn { width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 6px; color: var(--secondary); background: transparent; }
+.icon-btn:hover { color: var(--title); background: var(--soft); }
+.notification { position: relative; }
+.notification i { width: 6px; height: 6px; position: absolute; top: 5px; right: 5px; border: 1px solid white; border-radius: 50%; background: var(--red); }
+.sync-state { margin-left: 7px; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.sync-state i { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+
+.primary, .secondary { min-height: 34px; padding: 0 14px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 8px; font-size: 14px; font-weight: 400; white-space: nowrap; }
+.primary { border: 1px solid var(--text); color: white; background: var(--text); }
+.primary:hover { border-color: #333; background: #333; }
+.secondary { border: 1px solid var(--line-strong); color: var(--title); background: white; }
+.secondary:hover { background: var(--soft); }
+
+.content { min-height: 0; flex: 1; padding: 20px; overflow: auto; }
+.page-heading { margin-bottom: 20px; display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; }
+.page-heading h1 { margin: 0 0 6px; color: var(--title); font-size: 20px; font-weight: 500; line-height: 28px; }
+.page-heading p { margin: 0; color: var(--muted); font-size: 12px; line-height: 18px; }
+.heading-actions { display: flex; gap: 8px; }
+
+.metric-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
+.metric { min-height: 108px; padding: 14px 16px; display: flex; justify-content: space-between; border-radius: 8px; background: var(--soft); }
+.metric > div { display: flex; flex-direction: column; }
+.metric span { color: var(--secondary); font-size: 12px; }
+.metric strong { margin: 7px 0 4px; color: var(--title); font-size: 20px; font-weight: 500; line-height: 26px; }
+.metric small { color: var(--muted); font-size: 11px; }
+.metric > i { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; background: white; }
+.metric > i svg { width: 16px; height: 16px; }
+.metric-blue > i { color: var(--blue); }.metric-red > i { color: var(--red); }.metric-orange > i { color: var(--orange); }.metric-green > i { color: var(--green); }
+
+.panel { border-radius: 8px; background: white; }
+.dashboard-grid { display: grid; grid-template-columns: 1.25fr .9fr 1fr; gap: 12px; margin-bottom: 12px; }
+.dashboard-grid > .panel, .lower-grid > .panel { min-height: 276px; padding: 16px; border: 1px solid var(--line); }
+.panel-title { display: flex; align-items: flex-start; justify-content: space-between; }
+.panel-title h2 { margin: 0 0 3px; color: var(--title); font-size: 16px; font-weight: 500; line-height: 24px; }
+.panel-title span { color: var(--muted); font-size: 12px; }
+.panel-title button { padding: 0; display: flex; align-items: center; border: 0; color: var(--blue); background: transparent; font-size: 12px; }
+.bar-chart { height: 198px; margin-top: 12px; padding: 16px 4px 0; display: flex; align-items: flex-end; gap: 12px; border-bottom: 1px solid var(--line); background: repeating-linear-gradient(to top, transparent 0 43px, #f2f3f5 44px); }
+.bar-item { height: 100%; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 7px; }
+.bar-track { width: min(26px, 68%); flex: 1; display: flex; align-items: flex-end; }
+.bar-track i { width: 100%; min-height: 10px; position: relative; border-radius: 4px 4px 0 0; background: var(--blue); }
+.bar-track i span { position: absolute; top: -19px; left: 50%; transform: translateX(-50%); color: var(--secondary); font-size: 11px; font-style: normal; }
+.bar-item > b { height: 22px; max-width: 60px; overflow: hidden; color: var(--secondary); font-size: 11px; font-weight: 400; white-space: nowrap; text-overflow: ellipsis; }
+.status-chart { min-height: 205px; display: flex; align-items: center; justify-content: space-around; gap: 18px; }
+.donut { width: 126px; height: 126px; flex: none; position: relative; display: grid; place-content: center; border-radius: 50%; background: conic-gradient(var(--status-pending) 0 var(--a), var(--status-active) var(--a) var(--b), var(--status-done) var(--b) var(--c), #d8dbe2 var(--c)); }
+.donut::before { content: ""; position: absolute; inset: 14px; border-radius: 50%; background: white; }
+.donut strong, .donut span { z-index: 1; text-align: center; }
+.donut strong { color: var(--title); font-size: 20px; font-weight: 500; }.donut span { color: var(--muted); font-size: 11px; }
+.legend { min-width: 64px; display: flex; flex-direction: column; gap: 12px; }
+.legend div { display: flex; align-items: center; gap: 7px; color: var(--secondary); font-size: 12px; }
+.legend i { width: 8px; height: 8px; flex: none; border-radius: 2px; }
+.legend .legend-0 { background: var(--status-pending); }
+.legend .legend-1 { background: var(--status-active); }
+.legend .legend-2 { background: var(--status-done); }
+.workload-list { margin-top: 16px; display: flex; flex-direction: column; gap: 12px; }
+.workload-list > div { display: flex; align-items: center; gap: 8px; }
+.workload-list .rank { width: 14px; color: var(--muted); font-size: 11px; }
+.workload-list b { width: 40px; color: var(--title); font-size: 12px; font-weight: 500; }
+.workload-list > div > strong { width: 14px; font-size: 12px; font-weight: 500; text-align: right; }
+.load-track { height: 5px; flex: 1; overflow: hidden; border-radius: 4px; background: #e8eaf0; }
+.load-track i { display: block; height: 100%; border-radius: inherit; background: var(--people); }
+.lower-grid { display: grid; grid-template-columns: 1.65fr .75fr; gap: 12px; }
+.lower-grid > .panel { min-height: 320px; }
+.focus-table { margin-top: 12px; }
+.table-head, .focus-table > button { display: grid; grid-template-columns: minmax(280px, 1.8fr) .7fr .55fr .55fr; gap: 12px; align-items: center; }
+.table-head { height: 32px; padding: 0 8px; color: #888; font-size: 12px; }
+.focus-table > button { width: 100%; min-height: 54px; padding: 8px; border: 0; border-top: 1px solid #f3f3f3; color: var(--text); background: transparent; text-align: left; }
+.focus-table > button:hover { background: rgba(245, 246, 250, .7); }
+.focus-title { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.focus-title > span { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.focus-title b { overflow: hidden; font-size: 13px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+.focus-title small { color: var(--muted); font-size: 11px; }
+.activity-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.activity-panel-head > .panel-title { min-width: 0; flex: 1; }
+.activity-panel-head select { max-width: 116px; height: 30px; padding: 0 24px 0 8px; border: 1px solid var(--line-strong); border-radius: 6px; outline: 0; color: var(--secondary); background: white; font-size: 11px; }
+.activity-list { max-height: 410px; margin-top: 16px; padding-right: 5px; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #c9ced8 transparent; }
+.activity-list::-webkit-scrollbar { width: 6px; }
+.activity-list::-webkit-scrollbar-thumb { border-radius: 6px; background: #c9ced8; }
+.activity-list::-webkit-scrollbar-track { background: transparent; }
+.activity-list > div { display: flex; gap: 8px; }
+.activity-list > div > span { display: flex; flex-direction: column; color: var(--secondary); font-size: 12px; line-height: 18px; }
+.activity-list b { color: var(--title); font-weight: 500; }
+.activity-list small { margin-top: 2px; color: var(--muted); font-size: 11px; }
+
+.status { width: 50px; padding: 3px 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; font-size: 11px; white-space: nowrap; }
+.status-待分配 { background: var(--slate-soft); color: var(--slate); }.status-开发中 { background: var(--brand-soft); color: var(--brand); }.status-已完成 { background: var(--success-soft); color: var(--success); }
+.priority { padding: 0; display: inline-flex; color: var(--secondary); background: transparent; font-size: 11px; white-space: nowrap; }
+.priority-P0, .priority-P1, .priority-P2 { color: var(--secondary); background: transparent; }
+.priority b { font-weight: 500; }
+.overdue-date { display: inline-flex; align-items: center; gap: 4px; color: var(--red) !important; }
+.ddl-display { min-width: 0; display: flex; flex-direction: column; gap: 3px; white-space: nowrap; }
+.ddl-display b { color: var(--title); font-size: 12px; font-weight: 400; }
+.ddl-display small { color: var(--muted); font-size: 10px; }
+.ddl-display.is-timeout b, .ddl-display.is-timeout small { color: var(--danger); }
+.spin { animation: spin 1s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
+
+.registry { display: flex; flex-direction: column; gap: 12px; }
+.filter-panel { position: relative; z-index: 5; border: 0; background: white; }
+.filter-row { min-height: 48px; display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+.list-search { width: auto; min-width: 160px; height: 36px; flex: 1.8 1 220px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 8px; }
+.list-search:focus-within { border-color: #aebce0; }
+.list-search input { width: 100%; border: 0; outline: 0; color: var(--title); background: transparent; font-size: 14px; }
+.multi-filter { min-width: 0; flex: 1 1 126px; position: relative; }
+.filter-trigger { width: 100%; height: 36px; min-width: 0; padding: 0 10px; display: flex; align-items: center; gap: 7px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--secondary); background: white; user-select: none; }
+.filter-trigger > svg:first-child { width: 16px; height: 16px; flex: none; }
+.filter-trigger > span { max-width: 116px; flex: 1; overflow: hidden; color: var(--title); font-size: 13px; text-align: left; white-space: nowrap; text-overflow: ellipsis; }
+.filter-trigger > em { min-width: 18px; height: 18px; padding: 0 5px; display: grid; place-items: center; border-radius: 9px; color: white; background: var(--blue); font-size: 10px; font-style: normal; }
+.multi-filter.open > .filter-trigger { border-color: #aebce0; }
+.multi-filter.open > .filter-trigger > svg:last-child { transform: rotate(180deg); }
+.multi-menu { width: max(100%, 188px); max-height: 280px; padding: 5px; position: absolute; top: 41px; left: 0; z-index: 30; overflow-y: auto; border: 1px solid #eceff5; border-radius: 4px; background: white; box-shadow: 0 8px 24px rgba(28, 39, 64, .12); }
+.multi-menu button { width: 100%; height: 36px; padding: 0 8px; display: flex; align-items: center; gap: 8px; border: 0; border-radius: 4px; color: var(--title); background: transparent; font-size: 13px; text-align: left; }
+.multi-menu button:hover, .multi-menu button.selected { background: var(--soft); }
+.filter-checkbox { width: 16px; height: 16px; flex: none; display: grid; place-items: center; border: 1px solid #c4cbd4; border-radius: 2px; background: white; }
+.filter-checkbox.checked { border-color: var(--title); background: var(--title); }
+.filter-checkbox svg { width: 14px; height: 14px; fill: none; stroke: white; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.reset { height: 32px; padding: 0 7px; display: flex; align-items: center; gap: 4px; border: 0; border-radius: 6px; color: var(--secondary); background: transparent; font-size: 12px; }
+.reset:hover { background: var(--soft); }
+.list-toolbar { height: 44px; display: flex; align-items: center; justify-content: space-between; color: var(--secondary); font-size: 12px; }
+.list-toolbar b { color: var(--title); font-weight: 500; }
+.toolbar-summary { display: flex; align-items: center; gap: 12px; }
+.select-all-action { padding: 0; display: inline-flex; align-items: center; gap: 6px; border: 0; color: var(--secondary); background: transparent; font-size: 12px; }
+.selected-count { color: var(--blue); }
+.list-tools { display: flex; align-items: center; gap: 8px; }
+.toolbar-new { min-height: 32px; padding-inline: 12px; font-size: 12px; }
+.danger-button { min-height: 32px; padding: 0 11px; display: inline-flex; align-items: center; gap: 5px; border: 1px solid #f0b6bb; border-radius: 8px; color: #d9363e; background: #fff7f7; font-size: 12px; }
+.danger-button:hover { border-color: #e98c94; background: #ffeded; }
+.mode-switch { padding: 3px; display: flex; border-radius: 8px; background: var(--soft); }
+.mode-switch button { height: 28px; padding: 0 10px; display: flex; align-items: center; gap: 5px; border: 0; border-radius: 6px; color: var(--secondary); background: transparent; font-size: 12px; }
+.mode-switch button.active { color: var(--title); background: white; box-shadow: 0 1px 4px rgba(28, 39, 64, .08); }
+.issue-table { overflow: visible; border-top: 1px solid var(--line); border-radius: 0; }
+.issue-head, .issue-row { display: grid; grid-template-columns: 36px minmax(190px, 1.5fr) .6fr .5fr .5fr .65fr .7fr .55fr minmax(160px, .9fr) 36px; align-items: center; gap: 12px; }
+.issue-head { height: 40px; padding: 0 18px; border-bottom: 1px solid var(--line); color: #888; background: white; font-size: 12px; }
+.sort-header { min-width: 0; display: flex; align-items: center; gap: 5px; color: #888; font-size: 12px; text-align: left; }
+.sort-header.active { color: var(--title); }
+.sort-header > span:first-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sort-actions { display: inline-flex; flex: none; align-items: center; gap: 1px; }
+.sort-actions button { width: 17px; height: 20px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 3px; color: #adb2ba; background: transparent; cursor: pointer; }
+.sort-actions button:hover { color: var(--title); background: var(--soft); }
+.sort-actions button.active { color: var(--blue); background: #edf3ff; }
+.sort-actions svg { width: 11px; height: 11px; stroke-width: 1.8; }
+.issue-row { width: 100%; min-height: 68px; padding: 9px 18px; border: 0; border-bottom: 1px solid #f3f3f3; color: var(--text); background: white; text-align: left; cursor: pointer; }
+.issue-row:hover { background: rgba(245, 246, 250, .6); }
+.issue-row.selected { background: var(--selected); }
+.row-select, .row-delete { width: 30px; height: 30px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; }
+.row-select:hover { background: #e9eef8; }
+.row-delete { color: #a2a6ad; opacity: 0; }
+.issue-row:hover .row-delete, .row-delete:focus-visible { opacity: 1; }
+.row-delete:hover { color: var(--red); background: #ffeded; }
+.issue-main { min-width: 0; display: flex; align-items: center; gap: 10px; }
+.issue-main > span:nth-child(2) { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.issue-main b { overflow: hidden; color: var(--title); font-size: 14px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+.issue-main small { color: var(--muted); font-size: 12px; }
+.issue-inline-progress { display: flex; align-items: center; gap: 6px; }
+.issue-inline-progress input[type="range"] { width: 76px; height: 14px; margin: 0; appearance: none; border: 0; outline: 0; background: transparent; cursor: ew-resize; }
+.issue-inline-progress input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: linear-gradient(to right, var(--progress-color) var(--progress), #e9ebef var(--progress)); }
+.issue-inline-progress input[type="range"]::-webkit-slider-thumb { width: 10px; height: 10px; margin-top: -3px; appearance: none; border: 2px solid white; border-radius: 50%; background: var(--progress-color); box-shadow: 0 0 0 1px rgba(22,138,150,.35); opacity: 0; transition: opacity .12s; }
+.issue-row:hover .issue-inline-progress input[type="range"]::-webkit-slider-thumb, .issue-inline-progress input[type="range"]:focus::-webkit-slider-thumb { opacity: 1; }
+.issue-inline-progress.saving { opacity: .55; }
+.issue-inline-progress > em { color: var(--muted); font-size: 10px; font-style: normal; }
+.progress-cell { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.type-mark { width: 2px; height: 10px; display: block; flex: none; border-radius: 1px; }
+.type-badcase { color: var(--danger); background-color: transparent; }.type-需求 { color: var(--demand); background-color: transparent; }
+.project-name { width: fit-content; max-width: 100%; padding: 3px 6px; overflow: hidden; border-radius: 4px; color: var(--secondary); background: var(--soft); font-size: 11px; white-space: nowrap; text-overflow: ellipsis; }
+.person-cell { min-width: 0; display: flex; align-items: center; gap: 5px; color: var(--secondary); font-size: 11px; }
+.person-cell > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.person-names { min-width: 0; position: relative; display: block; outline: none; }
+.person-name { min-width: 0; display: block; overflow: hidden; color: var(--secondary); font-size: 11px; white-space: nowrap; text-overflow: ellipsis; }
+.person-hover-card { width: max-content; max-width: 280px; padding: 7px 9px; position: absolute; left: 0; bottom: calc(100% + 7px); z-index: 60; visibility: hidden; border: 1px solid #30343b; border-radius: 6px; color: white; background: #30343b; box-shadow: 0 8px 20px rgba(17,24,39,.18); font-size: 11px; line-height: 16px; white-space: normal; opacity: 0; pointer-events: none; transform: translateY(3px); transition: opacity .12s ease, transform .12s ease, visibility .12s; }
+.person-hover-card::after { content: ""; position: absolute; top: 100%; left: 14px; border: 5px solid transparent; border-top-color: #30343b; }
+.person-names:hover .person-hover-card, .person-names:focus .person-hover-card { visibility: visible; opacity: 1; transform: translateY(0); }
+.progress-cell { display: flex; align-items: center; gap: 7px; }
+.progress-cell > i { height: 4px; flex: 1; overflow: hidden; border-radius: 4px; background: #e9ebef; }
+.progress-cell > i b { display: block; height: 100%; border-radius: inherit; background: var(--progress-color); }
+.progress-cell strong { width: 30px; color: var(--secondary); font-size: 11px; font-weight: 400; }
+.add-row { width: 100%; height: 44px; display: flex; align-items: center; justify-content: center; gap: 5px; border: 0; color: var(--blue); background: white; font-size: 12px; }
+.add-row:hover { background: var(--soft); }
+
+.kanban { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.kanban > section { min-width: 0; padding: 10px; border-radius: 8px; background: var(--soft); }
+.kanban-head { padding: 0 2px 10px; display: flex; align-items: center; justify-content: space-between; }
+.kanban-head > b { width: 22px; height: 20px; display: grid; place-items: center; border-radius: 10px; color: var(--secondary); background: #e5e7ec; font-size: 11px; font-weight: 500; }
+.kanban-list { display: flex; flex-direction: column; gap: 8px; }
+.kanban-list > button { width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: white; text-align: left; }
+.kanban-list > button:hover { border-color: #cad3e5; }
+.kanban-list > button > div:first-child { display: flex; align-items: center; gap: 5px; }
+.tiny-type {
