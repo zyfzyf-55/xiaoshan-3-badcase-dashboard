@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import { cookies } from "next/headers";
 
 export type ChatGPTUser = {
   displayName: string;
@@ -14,22 +15,53 @@ function safeDecodeURIComponent(value: string): string | null {
   }
 }
 
+interface SsoProfile {
+  login?: string;
+  mis?: string;
+  name?: string;
+  cnName?: string;
+  email?: string;
+  empId?: string;
+}
+
 /**
- * 在 CatPaw cloudnative 环境中，美团 SSO 网关会注入用户身份相关的请求头。
- * 这里兼容多种常见的头命名，保证能取到登录用户。
+ * 通过 ssoid cookie 调用美团 SSO 接口获取用户信息
+ */
+async function fetchSsoProfile(ssoid: string): Promise<SsoProfile | null> {
+  try {
+    const res = await fetch("https://ssosv.sankuai.com/api/profile", {
+      headers: {
+        cookie: `ssoid=${ssoid}`,
+        accept: "application/json",
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+    const data = await res.json() as SsoProfile;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 在 CatPaw cloudnative 环境中，优先读取 SSO 网关注入的请求头；
+ * 如果没有（直接访问 database.sankuai.com 域名），则尝试通过 ssoid cookie
+ * 调用美团 SSO 接口获取用户身份。
  */
 export async function getChatGPTUser(): Promise<ChatGPTUser | null> {
   const requestHeaders = await headers();
+  const requestCookies = await cookies();
 
-  // 美团 SSO 常见头：ssoid / x-sso-username / x-employee-name 等
-  const email =
+  // 1. 尝试从 SSO 网关注入的请求头读取
+  const headerEmail =
     requestHeaders.get("oai-authenticated-user-email") ||
     requestHeaders.get("x-sso-email") ||
     requestHeaders.get("x-mis") ||
     requestHeaders.get("x-employee-email") ||
     "";
 
-  const fullNameRaw =
+  const headerFullNameRaw =
     requestHeaders.get("oai-authenticated-user-full-name") ||
     requestHeaders.get("x-sso-username") ||
     requestHeaders.get("x-employee-name") ||
@@ -37,22 +69,40 @@ export async function getChatGPTUser(): Promise<ChatGPTUser | null> {
     "";
 
   const encoding = requestHeaders.get("oai-authenticated-user-full-name-encoding");
-  const fullName =
-    fullNameRaw &&
-    (encoding === "percent-encoded-utf-8" || /%[0-9A-Fa-f]{2}/.test(fullNameRaw))
-      ? safeDecodeURIComponent(fullNameRaw)
-      : fullNameRaw || null;
+  const headerFullName =
+    headerFullNameRaw &&
+    (encoding === "percent-encoded-utf-8" || /%[0-9A-Fa-f]{2}/.test(headerFullNameRaw))
+      ? safeDecodeURIComponent(headerFullNameRaw)
+      : headerFullNameRaw || null;
 
-  if (!email && !fullName) return null;
+  if (headerEmail || headerFullName) {
+    const account = headerEmail || headerFullName || "";
+    const display = headerFullName || headerEmail || account;
+    return {
+      displayName: display,
+      email: account,
+      fullName: headerFullName ?? null,
+    };
+  }
 
-  const account = email || fullName || "";
-  const display = fullName || email || account;
+  // 2. 尝试通过 ssoid cookie 调用 SSO 接口获取用户信息
+  const ssoid = requestCookies.get("ssoid")?.value;
+  if (ssoid) {
+    const profile = await fetchSsoProfile(ssoid);
+    if (profile) {
+      const mis = profile.login || profile.mis || profile.email || "";
+      const name = profile.name || profile.cnName || profile.login || "";
+      if (mis || name) {
+        return {
+          displayName: name || mis,
+          email: mis,
+          fullName: name || null,
+        };
+      }
+    }
+  }
 
-  return {
-    displayName: display,
-    email: account,
-    fullName: fullName ?? null,
-  };
+  return null;
 }
 
 export async function requireChatGPTUser(
@@ -60,14 +110,13 @@ export async function requireChatGPTUser(
 ): Promise<ChatGPTUser> {
   const user = await getChatGPTUser();
   if (user) return user;
-  // 无登录态时返回一个 401，前端可引导刷新或联系管理员
   throw new Error("UNAUTHENTICATED");
 }
 
 export function chatGPTSignInPath(returnTo: string): string {
-  return `/?return_to=${encodeURIComponent(returnTo)}`;
+  return `https://ssosv.sankuai.com/sson/login?service=${encodeURIComponent(returnTo)}`;
 }
 
 export function chatGPTSignOutPath(returnTo = "/"): string {
-  return `/?return_to=${encodeURIComponent(returnTo)}`;
+  return `https://ssosv.sankuai.com/sson/logout?service=${encodeURIComponent(returnTo)}`;
 }

@@ -388,11 +388,17 @@ export default function Dashboard() {
 
   // Redirect to login if not authenticated
   if (!currentUser) {
-    return <div className="app-shell"><div className="main"><div className="loading-state">
-      <UserRound /><span>未登录，正在跳转到登录页…</span>
-    </div></div>
-      <script dangerouslySetInnerHTML={{ __html: `window.location.href = '/signin-with-chatgpt?return_to=' + encodeURIComponent(window.location.pathname + window.location.search);` }} />
-    </div>;
+    const currentUrl = typeof window !== "undefined" ? window.location.href : "";
+    const loginUrl = `https://ssosv.sankuai.com/sson/login?service=${encodeURIComponent(currentUrl)}`;
+    if (typeof window !== "undefined") {
+      // Auto-redirect after showing message briefly
+      setTimeout(() => { window.location.href = loginUrl; }, 1500);
+    }
+    return <div className="app-shell"><div className="main"><div className="loading-state" style={{ flexDirection: "column", gap: 12 }}>
+      <Loader2 className="spin" size={32} />
+      <span>未登录，正在跳转到美团 SSO 登录页…</span>
+      <a href={loginUrl} style={{ color: "#2563eb", fontSize: 14 }}>如果没有自动跳转，请点击这里</a>
+    </div></div></div>;
   }
 
   return (
