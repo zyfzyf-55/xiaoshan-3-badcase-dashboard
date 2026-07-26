@@ -1,0 +1,27 @@
+# CatPaw 部署配置
+# 项目类型：cloudnative（云原生项目，需要 Node.js 服务端运行）
+type: cloudnative
+
+# Git 仓库地址和分支
+repo: ssh://git@git.sankuai.com/~ZHENGYUNFENG03/xiaoshan_dashbprad.git
+branch: master
+
+# Node.js 版本（项目要求 >=22.13.0）
+node: 22
+
+# 构建命令：安装依赖 + 构建
+cmd:
+  - npm install
+  - npm run build
+
+# 构建产物：打包整个项目目录（Next.js + vinext 需要保留 package.json 和 node_modules）
+target:
+  - ./
+
+# 运行命令：启动生产服务器
+runCmd:
+  - npm start
+
+# 服务监听端口（vinext/Next.js 默认 3000）
+ports:
+  - 3000
